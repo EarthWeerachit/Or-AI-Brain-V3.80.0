@@ -1,0 +1,94 @@
+name: Production Deployment
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag or tag to create"
+        required: true
+        default: "v4.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-release:
+    name: Package and publish production release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tag="${{ inputs.tag }}"
+            checkout_ref="${{ github.sha }}"
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              checkout_ref="$tag"
+            fi
+          else
+            tag="${{ github.ref_name }}"
+            checkout_ref="$tag"
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag must look like v4.0.0"
+            exit 1
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=$checkout_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.checkout_ref }}
+          fetch-depth: 0
+
+      - name: Create production package
+        env:
+          PACKAGE_NAME: OR_AI_Brain_V4.00.0_Workflow_CD_CI_Full_Package.zip
+        shell: bash
+        run: |
+          zip -r "$PACKAGE_NAME" . \
+            -x ".git/*" \
+            -x "build/*"
+          test -s "$PACKAGE_NAME"
+          sha256sum "$PACKAGE_NAME" > "${PACKAGE_NAME}.sha256"
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OR_AI_Brain_V4.00.0-production
+          path: |
+            OR_AI_Brain_V4.00.0_Workflow_CD_CI_Full_Package.zip
+            OR_AI_Brain_V4.00.0_Workflow_CD_CI_Full_Package.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          PACKAGE_NAME: OR_AI_Brain_V4.00.0_Workflow_CD_CI_Full_Package.zip
+        shell: bash
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$PACKAGE_NAME" \
+              "${PACKAGE_NAME}.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "$PACKAGE_NAME" \
+              "${PACKAGE_NAME}.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "OR AI Brain $TAG" \
+              --generate-notes
+          fi
